@@ -1,0 +1,14 @@
+# Local-only: firmware, tools, themes, personal notes
+Firmware/
+themes/
+tools/
+docs/
+extras/
+images/source/
+HANDOFF.md
+Firmware/HANDOFF.md
+gestor/.hallmark/
+*.tif
+*.psd
+.DS_Store
+Thumbs.db

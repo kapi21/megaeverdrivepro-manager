@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mega EverDrive PRO</title>
+  <meta name="description" content="SD card manager for the Krikzz Mega EverDrive PRO. Does not change cart firmware.">
+  <link rel="icon" href="../images/krikzz-ava.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700&family=Share+Tech+Mono&family=Exo+2:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="gestor.css">
+</head>
+<body>
+  <div class="frame">
+    <header class="banner">
+      <img class="mark-ed" src="../images/MegaEverdrive-PageHeader-logo-mod.png" alt="Mega Everdrive">
+      <div class="banner-copy">
+        <h1>PRO <span>by Krikzz</span></h1>
+        <p class="lede">SD file manager. Firmware untouched.</p>
+      </div>
+      <div class="banner-side">
+        <img class="mark-krikzz" src="../images/krikzz.png" alt="Krikzz">
+        <p class="where" id="where">Disconnected</p>
+        <button class="primary" id="connect" type="button">Connect</button>
+      </div>
+    </header>
+
+    <dl class="facts">
+      <div><dt>Serial</dt><dd id="serial">n/a</dd></div>
+      <div><dt>Core</dt><dd id="mcu">n/a</dd></div>
+      <div><dt>Mode</dt><dd id="mode">n/a</dd></div>
+      <div><dt>Battery</dt><dd id="battery">n/a</dd></div>
+      <div><dt>5 V</dt><dd id="v50">n/a</dd></div>
+      <div><dt>2.5 V</dt><dd id="v25">n/a</dd></div>
+      <div><dt>1.2 V</dt><dd id="v12">n/a</dd></div>
+      <div><dt>Boots</dt><dd id="boots">n/a</dd></div>
+      <div><dt>Games</dt><dd id="games">n/a</dd></div>
+    </dl>
+
+    <section class="desk" aria-label="SD card browser">
+      <div class="toolbar">
+        <nav class="crumbs" id="crumbs" aria-label="Folder">
+          <button class="banner-btn is-current" type="button" data-path="" disabled>Root</button>
+        </nav>
+        <div class="tools">
+          <button class="banner-btn" id="refresh" type="button" disabled>Refresh</button>
+          <label class="file-btn banner-btn">
+            <span>Upload file</span>
+            <input id="upload" type="file" disabled>
+          </label>
+          <form class="folder-form" id="mkdir">
+            <label for="folder-name">Folder</label>
+            <input id="folder-name" type="text" maxlength="80" placeholder="New folder" autocomplete="off" disabled>
+            <button class="banner-btn" id="mkdir-btn" type="submit" disabled>Create</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="desk-meta">
+        <p id="guard"></p>
+        <p id="status" role="status">Press Connect and choose the Mega EverDrive PRO port.</p>
+        <div class="progress" id="progress" hidden>
+          <div class="progress-bar" id="progress-bar"></div>
+        </div>
+      </div>
+
+      <div class="sheet">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th class="num">Size</th>
+              <th class="col-date">Date</th>
+              <th class="num">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="rows">
+            <tr class="placeholder">
+              <td colspan="4">
+                <div class="empty">
+                  <strong>No folder open</strong>
+                  <span>Connect the Mega EverDrive PRO to browse the card.</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <footer class="desk-foot">
+        <img class="mark-sega" src="../images/Sega_Mega_Drive_(logo).png" alt="Sega Mega Drive">
+        <span>For Mega Drive · SD management only</span>
+      </footer>
+    </section>
+  </div>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <p class="dialog-title">Confirm delete</p>
+      <p id="confirm-text"></p>
+      <p>Type the name exactly. Delete stays disabled until it matches.</p>
+      <label for="confirm-name">Name</label>
+      <input id="confirm-name" type="text" autocomplete="off" spellcheck="false">
+      <div class="dialog-actions">
+        <button class="banner-btn" value="cancel" type="submit">Cancel</button>
+        <button class="danger" id="confirm-ok" value="ok" type="submit" disabled>Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="gestor.js" type="module"></script>
+</body>
+</html>
