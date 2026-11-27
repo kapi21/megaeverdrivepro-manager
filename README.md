@@ -2,6 +2,10 @@
 
 Local web app to browse and manage the SD card of a **Mega EverDrive PRO** (Krikzz) over USB.
 
+**This project is under active development.** Expect bugs, incomplete features, and breaking changes.
+
+**Not affiliated with Krikzz.** This is an unofficial community tool. It is not an official Krikzz product or supported by Krikzz.
+
 It does **not** flash firmware, update the MCU, or send host resets.
 
 ## Requirements
