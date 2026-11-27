@@ -43,6 +43,10 @@ index.html  redirects to /gestor/
 
 USB framing follows [edlink](https://github.com/krikzz/edlink) (MIT). Only a whitelist of SD/status commands is enabled in `gestor/protocol.js`.
 
+## Disclaimer
+
+Use of this software is **at your own risk**. You are solely responsible for any damage to your EverDrive, SD card, console, computer, or data. The authors accept no liability for loss, corruption, or hardware failure resulting from its use.
+
 ## License
 
 Code in this repository is available for personal use with your own EverDrive. Product names and logos belong to their owners (Krikzz, Sega).
