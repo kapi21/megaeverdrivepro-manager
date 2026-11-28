@@ -20,17 +20,29 @@ const CMD = {
   del: 0xd3,
 };
 
+const THEMES_DIR = 'MEGA/themes';
+const ACTIVE_THEME = 'MEGA/sys/theme.bgr';
+const FACTORY_THEME_SIZE = 48384;
+const PREVIEW_EXT = /\.(png|jpe?g|webp)$/i;
+
 const $ = (id) => document.getElementById(id);
 const connectBtn = $('connect');
 const statusEl = $('status');
 const rowsEl = $('rows');
 const crumbsEl = $('crumbs');
 const confirmDlg = $('confirm');
+const themeListEl = $('theme-list');
+const themePreviewImg = $('theme-preview-img');
+const themePreviewHint = $('theme-preview-hint');
+const themePreviewMeta = $('theme-preview-meta');
 
 let link = null;
 let directory = '';
 let entries = [];
 let chain = Promise.resolve();
+let themeEntries = [];
+let selectedTheme = null;
+let previewObjectUrl = null;
 
 function exclusive(task) {
   const run = chain.then(task, task);
@@ -68,9 +80,146 @@ function setBusy(busy) {
   $('upload').disabled = !on;
   $('folder-name').disabled = !on;
   $('mkdir-btn').disabled = !on;
+  $('theme-files').disabled = !on;
+  $('theme-refresh').disabled = !on;
+  $('theme-restore').disabled = !on;
+  $('theme-apply').disabled = !on || !selectedTheme;
   connectBtn.disabled = busy;
   connectBtn.textContent = link ? 'Disconnect' : 'Connect';
   if (!busy) setProgress(0, 0);
+}
+
+function revokePreviewUrl() {
+  if (previewObjectUrl) {
+    URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = null;
+  }
+}
+
+function clearThemeSelection() {
+  selectedTheme = null;
+  revokePreviewUrl();
+  themePreviewImg.hidden = true;
+  themePreviewImg.removeAttribute('src');
+  themePreviewHint.hidden = false;
+  themePreviewHint.textContent = link
+    ? 'Select a theme to preview.'
+    : 'Connect the cart to list themes on the SD card.';
+  themePreviewMeta.textContent = '';
+  $('theme-apply').disabled = true;
+  themeListEl.querySelectorAll('.theme-item.is-selected').forEach((el) => {
+    el.classList.remove('is-selected');
+  });
+}
+
+function paintThemeList() {
+  themeListEl.replaceChildren();
+  if (!link) {
+    const empty = document.createElement('p');
+    empty.className = 'theme-empty';
+    empty.textContent = 'Connect the cart to list themes on the SD card.';
+    themeListEl.append(empty);
+    return;
+  }
+  if (!themeEntries.length) {
+    const empty = document.createElement('p');
+    empty.className = 'theme-empty';
+    empty.textContent = 'No .bgr themes in MEGA/themes. Add one from your PC.';
+    themeListEl.append(empty);
+    return;
+  }
+  for (const entry of themeEntries) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'theme-item';
+    button.setAttribute('role', 'option');
+    button.dataset.name = entry.name;
+    if (selectedTheme?.name === entry.name && selectedTheme?.source === 'sd') {
+      button.classList.add('is-selected');
+    }
+    const name = document.createElement('span');
+    name.className = 'theme-item-name';
+    name.textContent = entry.name;
+    const meta = document.createElement('span');
+    meta.className = 'theme-item-meta';
+    meta.textContent = entry.previewName ? `${formatSize(entry.size)} · preview` : formatSize(entry.size);
+    button.append(name, meta);
+    button.addEventListener('click', () => selectSdTheme(entry));
+    themeListEl.append(button);
+  }
+}
+
+function showPreview(url, hint) {
+  revokePreviewUrl();
+  if (url) {
+    previewObjectUrl = url.startsWith('blob:') ? url : null;
+    themePreviewImg.src = url;
+    themePreviewImg.hidden = false;
+    themePreviewHint.hidden = true;
+  } else {
+    themePreviewImg.hidden = true;
+    themePreviewImg.removeAttribute('src');
+    themePreviewHint.hidden = false;
+    themePreviewHint.textContent = hint || 'No preview image for this theme.';
+  }
+}
+
+async function loadSdThemePreview(entry) {
+  selectedTheme = {
+    source: 'sd',
+    name: entry.name,
+    size: entry.size,
+    previewName: entry.previewName || null,
+  };
+  paintThemeList();
+  themePreviewMeta.textContent = `${entry.name} · ${formatSize(entry.size)} · on SD`;
+  $('theme-apply').disabled = !link;
+  if (!entry.previewName) {
+    showPreview(null, 'No preview image next to this .bgr on the card.');
+    return;
+  }
+  showPreview(null, 'Loading preview…');
+  const bytes = await readFileBytes(childPath(THEMES_DIR, entry.previewName), entry.previewSize || 0);
+  const url = URL.createObjectURL(new Blob([bytes]));
+  if (selectedTheme?.name !== entry.name || selectedTheme?.source !== 'sd') {
+    URL.revokeObjectURL(url);
+    return;
+  }
+  showPreview(url);
+}
+
+function selectSdTheme(entry) {
+  return exclusive(async () => {
+    if (!link) return;
+    setBusy(true);
+    try {
+      await loadSdThemePreview(entry);
+      setStatus(`Selected ${entry.name}`);
+    } catch (error) {
+      showPreview(null, `Preview failed: ${error.message}`);
+      setStatus(error.message, true);
+      await dropLink();
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
+function baseName(fileName) {
+  return String(fileName || '').replace(/\.[^.]+$/, '');
+}
+
+function pickThemeBundle(fileList) {
+  const files = [...fileList];
+  const bgr = files.find((file) => /\.bgr$/i.test(file.name));
+  if (!bgr) throw new Error('Pick a .bgr theme file (you can also include a PNG for preview).');
+  const stem = baseName(bgr.name).toLowerCase();
+  const preview = files.find((file) => {
+    if (!PREVIEW_EXT.test(file.name)) return false;
+    const name = file.name.toLowerCase();
+    return baseName(name) === stem || name.startsWith('tileset');
+  }) || files.find((file) => PREVIEW_EXT.test(file.name));
+  return { bgr, preview: preview || null };
 }
 
 class CartLink {
@@ -283,7 +432,7 @@ async function fileRead(size, onChunk) {
   }
 }
 
-async function fileWrite(file) {
+async function fileWrite(file, label = 'Uploading') {
   await txCmd(CMD.write);
   await tx(be32(file.size));
   const reader = file.stream().getReader();
@@ -318,12 +467,223 @@ async function fileWrite(file) {
       await txData(await take(block));
       sent += block;
       setProgress(sent, file.size);
-      setStatus(`Uploading ${formatSize(sent)} of ${formatSize(file.size)}`);
+      setStatus(`${label} ${formatSize(sent)} of ${formatSize(file.size)}`);
     }
   } finally {
     reader.releaseLock();
   }
   await check();
+}
+
+async function ensureDir(path) {
+  await txCmd(CMD.mkdir);
+  await txString(path);
+  const code = await opStatus();
+  if (code !== 0 && code !== 8) throw new Error(fsError(code));
+}
+
+async function ensureThemesFolder() {
+  await ensureDir('MEGA');
+  await ensureDir(THEMES_DIR);
+}
+
+async function putBlob(path, blob, label) {
+  await fileOpen(path, FA_WRITE_NEW);
+  try {
+    await fileWrite(blob, label);
+  } finally {
+    await fileClose();
+  }
+}
+
+async function readFileBytes(path, size) {
+  const chunks = [];
+  let received = 0;
+  await fileOpen(path, FA_READ);
+  try {
+    await fileRead(size, async (data) => {
+      chunks.push(data);
+      received += data.length;
+      setProgress(received, size);
+    });
+  } finally {
+    await fileClose();
+  }
+  const out = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+function matchPreview(themeName, files) {
+  const stem = baseName(themeName).toLowerCase();
+  return files.find((entry) => !entry.dir && PREVIEW_EXT.test(entry.name)
+    && baseName(entry.name).toLowerCase() === stem) || null;
+}
+
+async function refreshThemes() {
+  return exclusive(async () => {
+    if (!link) return;
+    setBusy(true);
+    setStatus('Reading themes…');
+    try {
+      await ensureThemesFolder();
+      const listed = await listDir(THEMES_DIR);
+      const images = listed.filter((entry) => !entry.dir && PREVIEW_EXT.test(entry.name));
+      themeEntries = listed
+        .filter((entry) => !entry.dir && /\.bgr$/i.test(entry.name))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+        .map((entry) => {
+          const preview = matchPreview(entry.name, images);
+          return {
+            name: entry.name,
+            size: entry.size,
+            previewName: preview?.name || null,
+            previewSize: preview?.size || 0,
+          };
+        });
+      if (selectedTheme?.source === 'sd' && !themeEntries.some((entry) => entry.name === selectedTheme.name)) {
+        clearThemeSelection();
+      }
+      paintThemeList();
+      setStatus(themeEntries.length
+        ? `${themeEntries.length} theme${themeEntries.length === 1 ? '' : 's'} in MEGA/themes`
+        : 'No themes in MEGA/themes yet.');
+    } catch (error) {
+      setStatus(error.message, true);
+      await dropLink();
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
+async function uploadThemeFiles(fileList) {
+  let bundle;
+  try {
+    bundle = pickThemeBundle(fileList);
+  } catch (error) {
+    setStatus(error.message, true);
+    return;
+  }
+  const { bgr, preview } = bundle;
+  const previewName = preview
+    ? `${baseName(bgr.name)}${preview.name.slice(preview.name.lastIndexOf('.'))}`
+    : null;
+  return exclusive(async () => {
+    if (!link) return;
+    setBusy(true);
+    try {
+      await ensureThemesFolder();
+      const listed = await listDir(THEMES_DIR);
+      if (listed.some((entry) => entry.name === bgr.name && !entry.dir)) {
+        const ok = window.confirm(`${bgr.name} already exists in MEGA/themes. Replace it?`);
+        if (!ok) {
+          setBusy(false);
+          return;
+        }
+      }
+      setStatus(`Installing ${bgr.name}…`);
+      await putBlob(childPath(THEMES_DIR, bgr.name), bgr, 'Uploading');
+      if (preview && previewName) {
+        await putBlob(childPath(THEMES_DIR, previewName), preview, 'Uploading preview');
+      }
+      const listedAfter = await listDir(THEMES_DIR);
+      const images = listedAfter.filter((entry) => !entry.dir && PREVIEW_EXT.test(entry.name));
+      themeEntries = listedAfter
+        .filter((entry) => !entry.dir && /\.bgr$/i.test(entry.name))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+        .map((entry) => {
+          const image = matchPreview(entry.name, images);
+          return {
+            name: entry.name,
+            size: entry.size,
+            previewName: image?.name || null,
+            previewSize: image?.size || 0,
+          };
+        });
+      paintThemeList();
+      const installed = themeEntries.find((entry) => entry.name === bgr.name);
+      if (installed) await loadSdThemePreview(installed);
+      else if (preview) {
+        selectedTheme = { source: 'pc', name: bgr.name, size: bgr.size, file: bgr };
+        showPreview(URL.createObjectURL(preview));
+        themePreviewMeta.textContent = `${bgr.name} · ${formatSize(bgr.size)} · from PC`;
+        $('theme-apply').disabled = false;
+      }
+      setStatus(preview
+        ? `Installed ${bgr.name} with preview image.`
+        : `Installed ${bgr.name}. No preview image was provided.`);
+    } catch (error) {
+      setStatus(error.message, true);
+      await dropLink();
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
+async function applySelectedTheme() {
+  if (!selectedTheme || !link) return;
+  const ok = window.confirm(
+    `Apply ${selectedTheme.name} as the cart menu theme?\nThis overwrites MEGA/sys/theme.bgr.`,
+  );
+  if (!ok) return;
+  return exclusive(async () => {
+    if (!link || !selectedTheme) return;
+    setBusy(true);
+    try {
+      await ensureDir('MEGA');
+      await ensureDir('MEGA/sys');
+      let blob;
+      if (selectedTheme.source === 'pc' && selectedTheme.file) {
+        blob = selectedTheme.file;
+      } else {
+        setStatus(`Reading ${selectedTheme.name}…`);
+        const bytes = await readFileBytes(
+          childPath(THEMES_DIR, selectedTheme.name),
+          selectedTheme.size,
+        );
+        blob = new Blob([bytes]);
+      }
+      setStatus(`Applying ${selectedTheme.name}…`);
+      await putBlob(ACTIVE_THEME, blob, 'Applying');
+      setStatus(`Applied ${selectedTheme.name}. Reboot the console menu to see it.`);
+    } catch (error) {
+      setStatus(error.message, true);
+      await dropLink();
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
+async function restoreFactoryTheme() {
+  if (!link) return;
+  const ok = window.confirm(
+    'Restore the factory Mega EverDrive menu theme?\nThis overwrites MEGA/sys/theme.bgr with the stock file.',
+  );
+  if (!ok) return;
+  return exclusive(async () => {
+    if (!link) return;
+    setBusy(true);
+    try {
+      await ensureDir('MEGA');
+      await ensureDir('MEGA/sys');
+      const blob = new Blob([new Uint8Array(FACTORY_THEME_SIZE)]);
+      setStatus('Restoring factory theme…');
+      await putBlob(ACTIVE_THEME, blob, 'Restoring');
+      setStatus('Factory theme restored. Reboot the console menu to see it.');
+    } catch (error) {
+      setStatus(error.message, true);
+      await dropLink();
+    } finally {
+      setBusy(false);
+    }
+  });
 }
 
 function paintFacts(facts) {
@@ -446,6 +806,9 @@ function clearFacts() {
   setProgress(0, 0);
   directory = '';
   entries = [];
+  themeEntries = [];
+  clearThemeSelection();
+  paintThemeList();
   paintCrumbs();
   rowsEl.replaceChildren();
   rowsEl.append(emptyRow('No folder open', 'Connect the Mega EverDrive PRO to browse the card.'));
@@ -509,6 +872,27 @@ async function connect() {
     entries = await listDir('');
     paintCrumbs();
     paintRows();
+    try {
+      await ensureThemesFolder();
+      const listed = await listDir(THEMES_DIR);
+      const images = listed.filter((entry) => !entry.dir && PREVIEW_EXT.test(entry.name));
+      themeEntries = listed
+        .filter((entry) => !entry.dir && /\.bgr$/i.test(entry.name))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+        .map((entry) => {
+          const preview = matchPreview(entry.name, images);
+          return {
+            name: entry.name,
+            size: entry.size,
+            previewName: preview?.name || null,
+            previewSize: preview?.size || 0,
+          };
+        });
+    } catch {
+      themeEntries = [];
+    }
+    clearThemeSelection();
+    paintThemeList();
     setStatus(entries.length ? `${entries.length} items in root` : 'Root is empty.');
   } catch (error) {
     await dropLink();
@@ -706,6 +1090,16 @@ $('mkdir').addEventListener('submit', (event) => {
   const name = $('folder-name').value;
   if (name.trim()) makeDir(name);
 });
+$('theme-refresh').addEventListener('click', () => { refreshThemes(); });
+$('theme-restore').addEventListener('click', () => { restoreFactoryTheme(); });
+$('theme-apply').addEventListener('click', () => { applySelectedTheme(); });
+$('theme-files').addEventListener('change', (event) => {
+  const files = event.target.files;
+  event.target.value = '';
+  if (files?.length) uploadThemeFiles(files);
+});
+
+paintThemeList();
 
 if (!('serial' in navigator)) {
   setStatus('This browser cannot open serial ports. Open it in Chrome or Edge.', true);

@@ -38,6 +38,36 @@
       <div><dt>Games</dt><dd id="games">n/a</dd></div>
     </dl>
 
+    <section class="themes" aria-label="Menu themes">
+      <div class="themes-head">
+        <div>
+          <h2>Themes</h2>
+          <p class="themes-lede">Preview, install to <code>MEGA/themes</code>, apply to the cart menu, or restore the factory look.</p>
+        </div>
+        <div class="tools">
+          <label class="file-btn banner-btn">
+            <span>Add from PC</span>
+            <input id="theme-files" type="file" accept=".bgr,.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" multiple disabled>
+          </label>
+          <button class="banner-btn" id="theme-refresh" type="button" disabled>Refresh</button>
+          <button class="banner-btn" id="theme-restore" type="button" disabled>Restore factory</button>
+        </div>
+      </div>
+      <div class="themes-body">
+        <div class="theme-list" id="theme-list" role="listbox" aria-label="Available themes">
+          <p class="theme-empty">Connect the cart to list themes on the SD card.</p>
+        </div>
+        <div class="theme-preview">
+          <div class="theme-preview-frame" id="theme-preview-frame">
+            <p id="theme-preview-hint">Select a theme to preview.</p>
+            <img id="theme-preview-img" alt="Theme preview" hidden>
+          </div>
+          <p id="theme-preview-meta"></p>
+          <button class="primary" id="theme-apply" type="button" disabled>Apply to menu</button>
+        </div>
+      </div>
+    </section>
+
     <section class="desk" aria-label="SD card browser">
       <div class="toolbar">
         <nav class="crumbs" id="crumbs" aria-label="Folder">

@@ -32,6 +32,7 @@ Open [http://127.0.0.1:8765/](http://127.0.0.1:8765/), click **Connect**, and ch
 
 - Read device info and voltages
 - List, upload, download, create folders, and delete files on the SD
+- Install menu themes (`.bgr`) into `MEGA/themes`, preview with a matching PNG, apply to `MEGA/sys/theme.bgr`, or restore the factory theme
 - Block deletes under the system `MEGA/` folder
 - Ask for the exact name before deleting anything else
 
