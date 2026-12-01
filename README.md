@@ -46,7 +46,7 @@ index.html  redirects to /gestor/
 
 ## Protocol
 
-USB framing follows [edlink](https://github.com/krikzz/edlink) (MIT). Only a whitelist of SD/status commands is enabled in `gestor/protocol.js`.
+USB framing follows [edlink](https://github.com/krikzz/edlink) (MIT). Command codes match Krikzz's official dev sources, [mega-ed-pub](https://github.com/krikzz/mega-ed-pub) (MIT, see `edio/everdrive.c`). Only a whitelist of SD/status commands is enabled in `gestor/protocol.js`.
 
 ## Disclaimer
 
