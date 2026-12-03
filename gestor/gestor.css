@@ -136,7 +136,47 @@ h1 span {
   display: block;
   height: 64px;
   width: auto;
+  max-width: 11rem;
+  object-fit: contain;
   background: transparent;
+}
+
+.facts-fxpak div {
+  min-width: 8.5rem;
+}
+
+.facts-fxpak #fx-features,
+.facts-fxpak #fx-rom,
+.facts-fxpak #fx-cfg {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#fxpak-panel {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+#fxpak-panel[hidden] {
+  display: none !important;
+}
+
+.fx-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: 0 var(--space-2xs);
+}
+
+.fx-controls-note {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
 }
 
 .mark-sega {
@@ -227,6 +267,13 @@ dd {
   background: var(--surface-desk);
   box-shadow: var(--edge-accent);
   overflow: hidden;
+}
+
+/* display:flex de .themes/.facts gana al [hidden] del UA; forzar ocultado. */
+.themes[hidden],
+.facts[hidden],
+#boot-upload-wrap[hidden] {
+  display: none !important;
 }
 
 .themes-head {

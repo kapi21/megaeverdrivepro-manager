@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mega EverDrive PRO</title>
-  <meta name="description" content="SD card manager for the Krikzz Mega EverDrive PRO. Does not change cart firmware.">
+  <meta name="description" content="SD card manager for Mega EverDrive PRO and FXPAK PRO. Does not change cart firmware.">
   <link rel="icon" href="../images/krikzz-ava.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,10 +14,10 @@
 <body>
   <div class="frame">
     <header class="banner">
-      <img class="mark-ed" src="../images/MegaEverdrive-PageHeader-logo-mod.png" alt="Mega Everdrive">
+      <img class="mark-ed" id="brand-mark" src="../images/MegaEverdrive-PageHeader-logo-mod.png" alt="Mega Everdrive">
       <div class="banner-copy">
-        <h1>PRO <span>by Krikzz</span></h1>
-        <p class="lede">SD file manager. Firmware untouched.</p>
+        <h1 id="brand-title">PRO <span>by Krikzz</span></h1>
+        <p class="lede" id="brand-lede">SD file manager. Firmware untouched.</p>
       </div>
       <div class="banner-side">
         <img class="mark-krikzz" src="../images/krikzz.png" alt="Krikzz">
@@ -26,7 +26,7 @@
       </div>
     </header>
 
-    <dl class="facts">
+    <dl class="facts" id="facts-mega">
       <div><dt>Serial</dt><dd id="serial">n/a</dd></div>
       <div><dt>Core</dt><dd id="mcu">n/a</dd></div>
       <div><dt>Mode</dt><dd id="mode">n/a</dd></div>
@@ -38,7 +38,23 @@
       <div><dt>Games</dt><dd id="games">n/a</dd></div>
     </dl>
 
-    <section class="themes" aria-label="Menu themes">
+    <div id="fxpak-panel" hidden>
+      <dl class="facts facts-fxpak" id="facts-fxpak">
+        <div><dt>Device</dt><dd id="fx-device">n/a</dd></div>
+        <div><dt>Firmware</dt><dd id="fx-version">n/a</dd></div>
+        <div><dt>ROM</dt><dd id="fx-rom">n/a</dd></div>
+        <div><dt>Features</dt><dd id="fx-features">n/a</dd></div>
+        <div><dt>Config</dt><dd id="fx-cfg">n/a</dd></div>
+      </dl>
+      <div class="fx-controls" id="fx-controls">
+        <button class="banner-btn" id="fx-menu" type="button" disabled>Menu</button>
+        <button class="banner-btn" id="fx-reset" type="button" disabled>Reset</button>
+        <button class="banner-btn" id="fx-info" type="button" disabled>Refresh info</button>
+        <p class="fx-controls-note">Safe controls only — no firmware flash, no power-cycle.</p>
+      </div>
+    </div>
+
+    <section class="themes" id="themes" aria-label="Menu themes">
       <div class="themes-head">
         <div>
           <h2>Themes</h2>
@@ -79,6 +95,10 @@
             <span>Upload file</span>
             <input id="upload" type="file" disabled>
           </label>
+          <label class="file-btn banner-btn" id="boot-upload-wrap" hidden>
+            <span>Upload + Boot</span>
+            <input id="boot-upload" type="file" accept=".sfc,.smc,.bin" disabled>
+          </label>
           <form class="folder-form" id="mkdir">
             <label for="folder-name">Folder</label>
             <input id="folder-name" type="text" maxlength="80" placeholder="New folder" autocomplete="off" disabled>
@@ -89,7 +109,7 @@
 
       <div class="desk-meta">
         <p id="guard"></p>
-        <p id="status" role="status">Press Connect and choose the Mega EverDrive PRO port.</p>
+        <p id="status" role="status">Press Connect and choose Mega EverDrive PRO or FXPAK PRO.</p>
         <div class="progress" id="progress" hidden>
           <div class="progress-bar" id="progress-bar"></div>
         </div>
@@ -110,7 +130,7 @@
               <td colspan="4">
                 <div class="empty">
                   <strong>No folder open</strong>
-                  <span>Connect the Mega EverDrive PRO to browse the card.</span>
+                  <span>Connect a Mega EverDrive PRO or FXPAK PRO to browse the card.</span>
                 </div>
               </td>
             </tr>
@@ -120,7 +140,7 @@
 
       <footer class="desk-foot">
         <img class="mark-sega" src="../images/Sega_Mega_Drive_(logo).png" alt="Sega Mega Drive">
-        <span>For Mega Drive · SD management only</span>
+        <span id="desk-foot">For Mega Drive · SD management only</span>
       </footer>
     </section>
   </div>

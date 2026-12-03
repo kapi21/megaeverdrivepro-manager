@@ -1,24 +1,7 @@
-import {
-  FA_READ, FA_WRITE_NEW, assertCommand, childPath, decodeName, encodeName, fatWhen,
-  formatSize, fsError, isSystemPath, modeLabel, parseSysInfo, parseVoltages, u16, u32,
-} from './protocol.js';
-
-const CMD = {
-  status: 0x10,
-  mode: 0x11,
-  vdc: 0x13,
-  info: 0x26,
-  status2: 0x40,
-  dirLoad: 0xc5,
-  dirSize: 0xc6,
-  dirGet: 0xc8,
-  open: 0xc9,
-  read: 0xca,
-  write: 0xcc,
-  close: 0xce,
-  mkdir: 0xd2,
-  del: 0xd3,
-};
+import { childPath, formatSize } from './protocol.js';
+import { CartLink, SERIAL_FILTERS, detectKind, listKnownCartPorts, pickSoleCart } from './cart.js';
+import { MegaAdapter } from './adapters/mega.js';
+import { FxpakAdapter } from './adapters/fxpak.js';
 
 const THEMES_DIR = 'MEGA/themes';
 const ACTIVE_THEME = 'MEGA/sys/theme.bgr';
@@ -35,8 +18,34 @@ const themeListEl = $('theme-list');
 const themePreviewImg = $('theme-preview-img');
 const themePreviewHint = $('theme-preview-hint');
 const themePreviewMeta = $('theme-preview-meta');
+const themesSection = $('themes');
+const factsMega = $('facts-mega');
+const fxpakPanel = $('fxpak-panel');
+const brandMark = $('brand-mark');
+const brandTitle = $('brand-title');
+const brandLede = $('brand-lede');
+const deskFoot = $('desk-foot');
+const bootUpload = $('boot-upload');
+
+const BRAND = {
+  mega: {
+    mark: '../images/MegaEverdrive-PageHeader-logo-mod.png',
+    markAlt: 'Mega Everdrive',
+    titleHtml: 'PRO <span>by Krikzz</span>',
+    lede: 'SD file manager. Firmware untouched.',
+    foot: 'For Mega Drive · SD management only',
+  },
+  fxpak: {
+    mark: '../images/FXPAK.jpg',
+    markAlt: 'FXPAK PRO',
+    titleHtml: 'FXPAK <span>PRO</span>',
+    lede: 'SD + Boot over USB. Firmware untouched.',
+    foot: 'For SNES · SD management + Boot',
+  },
+};
 
 let link = null;
+let adapter = null;
 let directory = '';
 let entries = [];
 let chain = Promise.resolve();
@@ -74,19 +83,47 @@ function emptyRow(title, detail) {
   return row;
 }
 
+function hooks() {
+  return { onProgress: setProgress, onStatus: setStatus };
+}
+
 function setBusy(busy) {
   const on = Boolean(link) && !busy;
   $('refresh').disabled = !on;
   $('upload').disabled = !on;
   $('folder-name').disabled = !on;
   $('mkdir-btn').disabled = !on;
-  $('theme-files').disabled = !on;
-  $('theme-refresh').disabled = !on;
-  $('theme-restore').disabled = !on;
-  $('theme-apply').disabled = !on || !selectedTheme;
+  if (bootUpload) bootUpload.disabled = !on || !adapter?.supportsBoot;
+  $('theme-files').disabled = !on || !adapter?.supportsThemes;
+  $('theme-refresh').disabled = !on || !adapter?.supportsThemes;
+  $('theme-restore').disabled = !on || !adapter?.supportsThemes;
+  $('theme-apply').disabled = !on || !adapter?.supportsThemes || !selectedTheme;
+  const ctrl = Boolean(on && adapter?.supportsControl);
+  $('fx-menu').disabled = !ctrl;
+  $('fx-reset').disabled = !ctrl;
+  $('fx-info').disabled = !ctrl;
   connectBtn.disabled = busy;
   connectBtn.textContent = link ? 'Disconnect' : 'Connect';
   if (!busy) setProgress(0, 0);
+}
+
+function applyBrand(kind) {
+  const brand = BRAND[kind] || BRAND.mega;
+  brandMark.src = brand.mark;
+  brandMark.alt = brand.markAlt;
+  brandTitle.innerHTML = brand.titleHtml;
+  brandLede.textContent = brand.lede;
+  deskFoot.textContent = brand.foot;
+  document.title = kind === 'fxpak' ? 'FXPAK PRO Manager' : 'Mega EverDrive PRO';
+}
+
+function showFactsPanel(kind) {
+  factsMega.hidden = kind !== 'mega';
+  fxpakPanel.hidden = kind !== 'fxpak';
+  // Themes solo Mega ED; con FXPAK PRO la sección no existe en pantalla.
+  themesSection.hidden = kind !== 'mega';
+  themesSection.setAttribute('aria-hidden', kind !== 'mega' ? 'true' : 'false');
+  $('boot-upload-wrap').hidden = kind !== 'fxpak';
 }
 
 function revokePreviewUrl() {
@@ -114,10 +151,10 @@ function clearThemeSelection() {
 
 function paintThemeList() {
   themeListEl.replaceChildren();
-  if (!link) {
+  if (!link || !adapter?.supportsThemes) {
     const empty = document.createElement('p');
     empty.className = 'theme-empty';
-    empty.textContent = 'Connect the cart to list themes on the SD card.';
+    empty.textContent = 'Connect the Mega EverDrive PRO to list themes on the SD card.';
     themeListEl.append(empty);
     return;
   }
@@ -162,6 +199,22 @@ function showPreview(url, hint) {
     themePreviewHint.hidden = false;
     themePreviewHint.textContent = hint || 'No preview image for this theme.';
   }
+}
+
+async function readFileBytes(path, size) {
+  const chunks = [];
+  let received = 0;
+  await adapter.readFile(path, size, async (data) => {
+    chunks.push(data);
+    received += data.length;
+  });
+  const out = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
 }
 
 async function loadSdThemePreview(entry) {
@@ -222,316 +275,29 @@ function pickThemeBundle(fileList) {
   return { bgr, preview: preview || null };
 }
 
-class CartLink {
-  constructor(port) {
-    this.port = port;
-    this.reader = null;
-    this.writer = null;
-    this.buf = new Uint8Array(0);
-    this.waiters = [];
-    this.ended = null;
-    this.pumping = null;
-  }
-
-  async open() {
-    await this.port.open({ baudRate: 921600, bufferSize: 65536 });
-    try {
-      await this.port.setSignals({ dataTerminalReady: true, requestToSend: true });
-    } catch {
-      /* el navegador ya activa las líneas al abrir */
-    }
-    this.reader = this.port.readable.getReader();
-    this.writer = this.port.writable.getWriter();
-    this.pumping = this.pump();
-  }
-
-  async pump() {
-    try {
-      while (true) {
-        const { value, done } = await this.reader.read();
-        if (done) break;
-        if (value?.length) {
-          const next = new Uint8Array(this.buf.length + value.length);
-          next.set(this.buf);
-          next.set(value, this.buf.length);
-          this.buf = next;
-          this.waiters.splice(0).forEach((wake) => wake());
-        }
-      }
-    } catch (error) {
-      this.ended = error;
-      this.waiters.splice(0).forEach((wake) => wake());
-    }
-  }
-
-  async write(bytes) {
-    if (this.ended) throw this.ended;
-    await this.writer.write(bytes);
-  }
-
-  async readExact(count, timeout = 4000) {
-    while (this.buf.length < count) {
-      if (this.ended) throw this.ended;
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          this.waiters = this.waiters.filter((item) => item !== wake);
-          reject(new Error('The cart did not respond. Check the USB cable.'));
-        }, timeout);
-        const wake = () => {
-          clearTimeout(timer);
-          if (this.ended) reject(this.ended);
-          else resolve();
-        };
-        this.waiters.push(wake);
-        if (this.buf.length >= count || this.ended) wake();
-      });
-    }
-    const out = this.buf.slice(0, count);
-    this.buf = this.buf.slice(count);
-    return out;
-  }
-
-  discard() {
-    this.buf = new Uint8Array(0);
-  }
-
-  async close() {
-    try { await this.reader?.cancel(); } catch { /* ya cerrado */ }
-    try { this.reader?.releaseLock(); } catch { /* ya cerrado */ }
-    try { this.writer?.releaseLock(); } catch { /* ya cerrado */ }
-    try { await this.port.close(); } catch { /* ya cerrado */ }
-  }
-}
-
-function be16(value) {
-  return Uint8Array.of((value >> 8) & 0xff, value & 0xff);
-}
-
-function be32(value) {
-  return Uint8Array.of((value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff);
-}
-
-async function tx(bytes) {
-  await link.write(bytes);
-}
-
-async function txCmd(code) {
-  assertCommand(code);
-  await tx(Uint8Array.of(0x2b, 0xd4, code, code ^ 0xff));
-}
-
-async function txString(text) {
-  const raw = encodeName(text);
-  await tx(be16(raw.length));
-  if (raw.length) await tx(raw);
-}
-
-async function txData(bytes) {
-  let offset = 0;
-  while (offset < bytes.length) {
-    let block = Math.min(bytes.length - offset, 4096);
-    if (block === 512) block = 256;
-    await tx(bytes.subarray(offset, offset + block));
-    offset += block;
-  }
-}
-
-async function opStatus() {
-  await txCmd(CMD.status);
-  const key = (await link.readExact(1))[0];
-  if (key === 0xa5) return (await link.readExact(1))[0];
-  if (key === 0x5a) return (await link.readExact(3))[2];
-  throw new Error('Unexpected response from the cart.');
-}
-
-async function check() {
-  const code = await opStatus();
-  if (code !== 0) throw new Error(fsError(code));
-}
-
-async function identify() {
-  await tx(new Uint8Array(66));
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  link.discard();
-  await txCmd(CMD.status2);
-  await txCmd(CMD.status);
-  const id = await link.readExact(4);
-  if (id[1] === 0x05 || id[1] === 0x06) await link.readExact(2);
-  if (id[0] !== 0x5a || id[1] !== 0x05 || id[2] !== 0x18) {
-    throw new Error('This port is not a Mega EverDrive PRO.');
-  }
-}
-
-async function readFacts() {
-  await txCmd(CMD.mode);
-  const mode = (await link.readExact(1))[0];
-  await txCmd(CMD.info);
-  const info = parseSysInfo(await link.readExact(64));
-  if (info.device !== 0x18) throw new Error('Device info is not a Mega EverDrive PRO.');
-  await txCmd(CMD.vdc);
-  const rails = parseVoltages(await link.readExact(8));
-  return { mode, info, rails };
-}
-
-async function listDir(path) {
-  await txCmd(CMD.dirLoad);
-  await tx(Uint8Array.of(1));
-  await txString(path);
-  await check();
-  await txCmd(CMD.dirSize);
-  const count = u16(await link.readExact(2), 0);
-  const found = [];
-  for (let first = 0; first < count; first += 32) {
-    const take = Math.min(32, count - first);
-    await txCmd(CMD.dirGet);
-    await tx(be16(first));
-    await tx(be16(take));
-    await tx(be16(255));
-    for (let i = 0; i < take; i += 1) {
-      const mark = (await link.readExact(1))[0];
-      if (mark !== 0) throw new Error(fsError(mark));
-      const head = await link.readExact(9);
-      const nameLen = u16(await link.readExact(2), 0);
-      if (nameLen > 512) throw new Error('File name is too long.');
-      const name = decodeName(await link.readExact(nameLen));
-      found.push({
-        name,
-        dir: Boolean(head[8] & 0x10),
-        size: u32(head, 0),
-        when: fatWhen(u16(head, 4), u16(head, 6)),
-      });
-    }
-  }
-  return found;
-}
-
-async function fileOpen(path, mode) {
-  if (mode !== FA_READ && mode !== FA_WRITE_NEW) throw new Error('File mode not allowed.');
-  await txCmd(CMD.open);
-  await tx(Uint8Array.of(mode));
-  await txString(path);
-  await check();
-}
-
-async function fileClose() {
-  await txCmd(CMD.close);
-  await check();
-}
-
-async function fileRead(size, onChunk) {
-  await txCmd(CMD.read);
-  await tx(be32(size));
-  let left = size;
-  while (left > 0) {
-    const mark = (await link.readExact(1))[0];
-    if (mark !== 0) throw new Error(fsError(mark));
-    const block = Math.min(4096, left);
-    const data = await link.readExact(block);
-    await onChunk(data);
-    left -= block;
-  }
-}
-
-async function fileWrite(file, label = 'Uploading') {
-  await txCmd(CMD.write);
-  await tx(be32(file.size));
-  const reader = file.stream().getReader();
-  const pending = [];
-  let pendingLen = 0;
-  let sent = 0;
-  const take = async (need) => {
-    while (pendingLen < need) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      pending.push(value);
-      pendingLen += value.length;
-    }
-    const out = new Uint8Array(Math.min(need, pendingLen));
-    let filled = 0;
-    while (filled < out.length) {
-      const chunk = pending[0];
-      const copy = Math.min(chunk.length, out.length - filled);
-      out.set(chunk.subarray(0, copy), filled);
-      filled += copy;
-      if (copy === chunk.length) pending.shift();
-      else pending[0] = chunk.subarray(copy);
-    }
-    pendingLen -= out.length;
-    return out;
-  };
-  try {
-    while (sent < file.size) {
-      const mark = (await link.readExact(1))[0];
-      if (mark !== 0) throw new Error(fsError(mark));
-      const block = Math.min(1024, file.size - sent);
-      await txData(await take(block));
-      sent += block;
-      setProgress(sent, file.size);
-      setStatus(`${label} ${formatSize(sent)} of ${formatSize(file.size)}`);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  await check();
-}
-
-async function ensureDir(path) {
-  await txCmd(CMD.mkdir);
-  await txString(path);
-  const code = await opStatus();
-  if (code !== 0 && code !== 8) throw new Error(fsError(code));
-}
-
-async function ensureThemesFolder() {
-  await ensureDir('MEGA');
-  await ensureDir(THEMES_DIR);
-}
-
-async function putBlob(path, blob, label) {
-  await fileOpen(path, FA_WRITE_NEW);
-  try {
-    await fileWrite(blob, label);
-  } finally {
-    await fileClose();
-  }
-}
-
-async function readFileBytes(path, size) {
-  const chunks = [];
-  let received = 0;
-  await fileOpen(path, FA_READ);
-  try {
-    await fileRead(size, async (data) => {
-      chunks.push(data);
-      received += data.length;
-      setProgress(received, size);
-    });
-  } finally {
-    await fileClose();
-  }
-  const out = new Uint8Array(received);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return out;
-}
-
 function matchPreview(themeName, files) {
   const stem = baseName(themeName).toLowerCase();
   return files.find((entry) => !entry.dir && PREVIEW_EXT.test(entry.name)
     && baseName(entry.name).toLowerCase() === stem) || null;
 }
 
+async function ensureThemesFolder() {
+  await adapter.ensureDir('MEGA');
+  await adapter.ensureDir(THEMES_DIR);
+}
+
+async function putBlob(path, blob, label) {
+  await adapter.writeFile(path, blob, label);
+}
+
 async function refreshThemes() {
   return exclusive(async () => {
-    if (!link) return;
+    if (!link || !adapter?.supportsThemes) return;
     setBusy(true);
     setStatus('Reading themes…');
     try {
       await ensureThemesFolder();
-      const listed = await listDir(THEMES_DIR);
+      const listed = await adapter.list(THEMES_DIR);
       const images = listed.filter((entry) => !entry.dir && PREVIEW_EXT.test(entry.name));
       themeEntries = listed
         .filter((entry) => !entry.dir && /\.bgr$/i.test(entry.name))
@@ -574,11 +340,11 @@ async function uploadThemeFiles(fileList) {
     ? `${baseName(bgr.name)}${preview.name.slice(preview.name.lastIndexOf('.'))}`
     : null;
   return exclusive(async () => {
-    if (!link) return;
+    if (!link || !adapter?.supportsThemes) return;
     setBusy(true);
     try {
       await ensureThemesFolder();
-      const listed = await listDir(THEMES_DIR);
+      const listed = await adapter.list(THEMES_DIR);
       if (listed.some((entry) => entry.name === bgr.name && !entry.dir)) {
         const ok = window.confirm(`${bgr.name} already exists in MEGA/themes. Replace it?`);
         if (!ok) {
@@ -591,7 +357,7 @@ async function uploadThemeFiles(fileList) {
       if (preview && previewName) {
         await putBlob(childPath(THEMES_DIR, previewName), preview, 'Uploading preview');
       }
-      const listedAfter = await listDir(THEMES_DIR);
+      const listedAfter = await adapter.list(THEMES_DIR);
       const images = listedAfter.filter((entry) => !entry.dir && PREVIEW_EXT.test(entry.name));
       themeEntries = listedAfter
         .filter((entry) => !entry.dir && /\.bgr$/i.test(entry.name))
@@ -627,7 +393,7 @@ async function uploadThemeFiles(fileList) {
 }
 
 async function applySelectedTheme() {
-  if (!selectedTheme || !link) return;
+  if (!selectedTheme || !link || !adapter?.supportsThemes) return;
   const ok = window.confirm(
     `Apply ${selectedTheme.name} as the cart menu theme?\nThis overwrites MEGA/sys/theme.bgr.`,
   );
@@ -636,8 +402,8 @@ async function applySelectedTheme() {
     if (!link || !selectedTheme) return;
     setBusy(true);
     try {
-      await ensureDir('MEGA');
-      await ensureDir('MEGA/sys');
+      await adapter.ensureDir('MEGA');
+      await adapter.ensureDir('MEGA/sys');
       let blob;
       if (selectedTheme.source === 'pc' && selectedTheme.file) {
         blob = selectedTheme.file;
@@ -662,7 +428,7 @@ async function applySelectedTheme() {
 }
 
 async function restoreFactoryTheme() {
-  if (!link) return;
+  if (!link || !adapter?.supportsThemes) return;
   const ok = window.confirm(
     'Restore the factory Mega EverDrive menu theme?\nThis overwrites MEGA/sys/theme.bgr with the stock file.',
   );
@@ -671,8 +437,8 @@ async function restoreFactoryTheme() {
     if (!link) return;
     setBusy(true);
     try {
-      await ensureDir('MEGA');
-      await ensureDir('MEGA/sys');
+      await adapter.ensureDir('MEGA');
+      await adapter.ensureDir('MEGA/sys');
       const blob = new Blob([new Uint8Array(FACTORY_THEME_SIZE)]);
       setStatus('Restoring factory theme…');
       await putBlob(ACTIVE_THEME, blob, 'Restoring');
@@ -687,16 +453,26 @@ async function restoreFactoryTheme() {
 }
 
 function paintFacts(facts) {
-  $('serial').textContent = facts.info.serial;
-  $('mcu').textContent = facts.info.mcu;
-  $('mode').textContent = modeLabel(facts.mode);
-  $('battery').textContent = facts.rails.battery;
-  $('v50').textContent = facts.rails.v50;
-  $('v25').textContent = facts.rails.v25;
-  $('v12').textContent = facts.rails.v12;
-  $('boots').textContent = facts.info.boots.toLocaleString('en-US');
-  $('games').textContent = facts.info.games.toLocaleString('en-US');
-  $('where').textContent = 'Connected';
+  if (facts.kind === 'fxpak') {
+    $('fx-device').textContent = facts.device;
+    $('fx-version').textContent = facts.version;
+    $('fx-rom').textContent = facts.rom;
+    $('fx-features').textContent = facts.featuresText || 'none';
+    $('fx-features').title = facts.featuresText || '';
+    $('fx-cfg').textContent = facts.cfgText || 'none';
+    $('fx-cfg').title = facts.cfgText || '';
+  } else {
+    $('serial').textContent = facts.info.serial;
+    $('mcu').textContent = facts.info.mcu;
+    $('mode').textContent = facts.modeText;
+    $('battery').textContent = facts.rails.battery;
+    $('v50').textContent = facts.rails.v50;
+    $('v25').textContent = facts.rails.v25;
+    $('v12').textContent = facts.rails.v12;
+    $('boots').textContent = facts.info.boots.toLocaleString('en-US');
+    $('games').textContent = facts.info.games.toLocaleString('en-US');
+  }
+  $('where').textContent = `Connected · ${adapter.label}`;
   $('where').classList.add('is-on');
 }
 
@@ -729,8 +505,14 @@ function paintCrumbs() {
 
 function paintGuard() {
   const guard = $('guard');
-  guard.textContent = isSystemPath(directory)
-    ? 'MEGA is a system folder. Nothing can be deleted here.'
+  if (!adapter) {
+    guard.textContent = '';
+    return;
+  }
+  guard.textContent = adapter.isProtectedPath(directory)
+    ? (adapter.kind === 'fxpak'
+      ? 'sd2snes is a system folder. Nothing can be deleted here.'
+      : 'MEGA is a system folder. Nothing can be deleted here.')
     : '';
 }
 
@@ -743,7 +525,7 @@ function paintRows() {
   }
   for (const entry of entries) {
     const path = childPath(directory, entry.name);
-    const locked = isSystemPath(path);
+    const locked = adapter?.isProtectedPath(path);
     const row = document.createElement('tr');
     if (locked) row.className = 'system';
     const name = document.createElement('td');
@@ -768,10 +550,10 @@ function paintRows() {
     name.append(label);
     const size = document.createElement('td');
     size.className = 'num';
-    size.textContent = entry.dir ? '' : formatSize(entry.size);
+    size.textContent = entry.dir ? '' : (entry.size ? formatSize(entry.size) : (adapter?.kind === 'fxpak' ? '—' : formatSize(0)));
     const when = document.createElement('td');
     when.className = 'col-date';
-    when.textContent = entry.when;
+    when.textContent = entry.when || '';
     const actions = document.createElement('td');
     actions.className = 'num';
     const box = document.createElement('div');
@@ -782,6 +564,13 @@ function paintRows() {
       down.textContent = 'Download';
       down.addEventListener('click', () => download(entry));
       box.append(down);
+      if (adapter?.supportsBoot) {
+        const boot = document.createElement('button');
+        boot.type = 'button';
+        boot.textContent = 'Boot';
+        boot.addEventListener('click', () => bootEntry(entry));
+        box.append(boot);
+      }
     }
     if (!locked) {
       const remove = document.createElement('button');
@@ -797,8 +586,9 @@ function paintRows() {
 }
 
 function clearFacts() {
-  for (const id of ['serial', 'mcu', 'mode', 'battery', 'v50', 'v25', 'v12', 'boots', 'games']) {
-    $(id).textContent = 'n/a';
+  for (const id of ['serial', 'mcu', 'mode', 'battery', 'v50', 'v25', 'v12', 'boots', 'games', 'fx-device', 'fx-version', 'fx-rom', 'fx-features', 'fx-cfg']) {
+    const el = $(id);
+    if (el) el.textContent = 'n/a';
   }
   $('where').textContent = 'Disconnected';
   $('where').classList.remove('is-on');
@@ -810,18 +600,20 @@ function clearFacts() {
   clearThemeSelection();
   paintThemeList();
   paintCrumbs();
+  applyBrand('mega');
+  showFactsPanel('mega');
   rowsEl.replaceChildren();
-  rowsEl.append(emptyRow('No folder open', 'Connect the Mega EverDrive PRO to browse the card.'));
+  rowsEl.append(emptyRow('No folder open', 'Connect a Mega EverDrive PRO or FXPAK PRO to browse the card.'));
 }
 
 async function openDir(path) {
   return exclusive(async () => {
-    if (!link) return;
+    if (!link || !adapter) return;
     setBusy(true);
     setStatus('Reading folder…');
     try {
       directory = path;
-      entries = await listDir(path);
+      entries = await adapter.list(path);
       paintCrumbs();
       paintRows();
       setStatus(entries.length ? `${entries.length} items` : 'This folder is empty.');
@@ -837,44 +629,66 @@ async function openDir(path) {
 async function dropLink() {
   const current = link;
   link = null;
+  adapter = null;
   if (current) await current.close();
   clearFacts();
   setBusy(false);
 }
 
-async function connect() {
-  if (!('serial' in navigator)) {
-    setStatus('This browser cannot open serial ports. Use Chrome or Edge.', true);
-    return;
+function createAdapter(kind, cart) {
+  if (kind === 'fxpak') return new FxpakAdapter(cart, hooks());
+  return new MegaAdapter(cart, hooks());
+}
+
+async function resolvePort() {
+  const known = await listKnownCartPorts();
+  const sole = pickSoleCart(known);
+  if (sole) return sole;
+
+  const port = await navigator.serial.requestPort({ filters: SERIAL_FILTERS });
+  return { port, kind: detectKind(port) };
+}
+
+/** Con VID conocido no cruces protocolos (Mega en COM sd2snes desincroniza USBA). */
+async function identifyWithFallback(cart, preferredKind) {
+  const order = preferredKind === 'fxpak' || preferredKind === 'mega'
+    ? [preferredKind]
+    : ['fxpak', 'mega'];
+  let lastError = null;
+  for (const kind of order) {
+    const candidate = createAdapter(kind, cart);
+    try {
+      cart.discard();
+      await candidate.identify();
+      return { adapter: candidate, kind };
+    } catch (error) {
+      lastError = error;
+      cart.discard();
+    }
   }
-  connectBtn.disabled = true;
-  if (link) {
-    await dropLink();
-    setStatus('Disconnected.');
-    return;
-  }
-  let port;
+  throw lastError || new Error('Could not identify the cart.');
+}
+
+async function finishConnectSession() {
+  paintFacts(await adapter.getFacts());
+  directory = '';
   try {
-    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x38df }] });
+    entries = await adapter.list('');
   } catch (error) {
-    if (error.name !== 'NotFoundError') setStatus(error.message, true);
-    setBusy(false);
-    return;
-  }
-  link = new CartLink(port);
-  setBusy(true);
-  setStatus('Connecting…');
-  try {
-    await link.open();
-    await identify();
-    paintFacts(await readFacts());
-    directory = '';
-    entries = await listDir('');
+    entries = [];
     paintCrumbs();
     paintRows();
+    clearThemeSelection();
+    paintThemeList();
+    setStatus(`Connected, but folder list failed: ${error.message}`, true);
+    return;
+  }
+  paintCrumbs();
+  paintRows();
+  if (adapter.supportsThemes) {
     try {
       await ensureThemesFolder();
-      const listed = await listDir(THEMES_DIR);
+      const listed = await adapter.list(THEMES_DIR);
       const images = listed.filter((entry) => !entry.dir && PREVIEW_EXT.test(entry.name));
       themeEntries = listed
         .filter((entry) => !entry.dir && /\.bgr$/i.test(entry.name))
@@ -891,9 +705,56 @@ async function connect() {
     } catch {
       themeEntries = [];
     }
-    clearThemeSelection();
-    paintThemeList();
-    setStatus(entries.length ? `${entries.length} items in root` : 'Root is empty.');
+  } else {
+    themeEntries = [];
+  }
+  clearThemeSelection();
+  paintThemeList();
+  setStatus(entries.length ? `${entries.length} items in root` : 'Root is empty.');
+}
+
+async function connect() {
+  if (!('serial' in navigator)) {
+    setStatus('This browser cannot open serial ports. Use Chrome or Edge.', true);
+    return;
+  }
+  connectBtn.disabled = true;
+  if (link) {
+    await dropLink();
+    setStatus('Disconnected.');
+    return;
+  }
+
+  let picked;
+  try {
+    setStatus('Looking for Mega EverDrive PRO or FXPAK / sd2snes…');
+    picked = await resolvePort();
+  } catch (error) {
+    if (error.name !== 'NotFoundError') setStatus(error.message, true);
+    else setStatus('No port selected.');
+    setBusy(false);
+    return;
+  }
+
+  // El banner puede seguir en Mega (estado idle); el kind lo marca el COM real.
+  applyBrand(picked.kind);
+  showFactsPanel(picked.kind);
+  setBusy(true);
+  setStatus(
+    picked.kind === 'fxpak'
+      ? 'Connecting to FXPAK PRO (sd2snes)…'
+      : 'Connecting to Mega EverDrive PRO…',
+  );
+
+  link = new CartLink(picked.port);
+  try {
+    await link.open();
+    const identified = await identifyWithFallback(link, picked.kind);
+    adapter = identified.adapter;
+    applyBrand(identified.kind);
+    showFactsPanel(identified.kind);
+    setStatus(`Connected · ${adapter.label}`);
+    await finishConnectSession();
   } catch (error) {
     await dropLink();
     setStatus(error.message, true);
@@ -905,10 +766,9 @@ async function connect() {
 async function download(entry) {
   const path = childPath(directory, entry.name);
   let writable = null;
-  let handle = null;
   if (window.showSaveFilePicker) {
     try {
-      handle = await window.showSaveFilePicker({ suggestedName: entry.name });
+      const handle = await window.showSaveFilePicker({ suggestedName: entry.name });
       writable = await handle.createWritable();
     } catch (error) {
       if (error.name === 'AbortError') return;
@@ -917,23 +777,14 @@ async function download(entry) {
     }
   }
   return exclusive(async () => {
-    if (!link) return;
+    if (!link || !adapter) return;
     setBusy(true);
     const chunks = [];
-    let received = 0;
     try {
-      await fileOpen(path, FA_READ);
-      try {
-        await fileRead(entry.size, async (data) => {
-          if (writable) await writable.write(data);
-          else chunks.push(data);
-          received += data.length;
-          setProgress(received, entry.size);
-          setStatus(`Downloading ${formatSize(received)} of ${formatSize(entry.size)}`);
-        });
-      } finally {
-        await fileClose();
-      }
+      await adapter.readFile(path, entry.size, async (data) => {
+        if (writable) await writable.write(data);
+        else chunks.push(data);
+      });
       if (writable) {
         await writable.close();
         writable = null;
@@ -959,8 +810,32 @@ async function download(entry) {
   });
 }
 
-async function upload(file) {
-  if (!file || !link) return;
+async function bootEntry(entry) {
+  if (!adapter?.supportsBoot || entry.dir) return;
+  const path = childPath(directory, entry.name);
+  return exclusive(async () => {
+    if (!link || !adapter) return;
+    setBusy(true);
+    try {
+      setStatus(`Booting ${entry.name}…`);
+      await adapter.boot(path);
+      setStatus(`Boot OK · ${entry.name}`);
+      try {
+        paintFacts(await adapter.getFacts());
+      } catch {
+        /* tras Boot el enlace puede quedar ocupado; no desconectar aún */
+      }
+    } catch (error) {
+      setStatus(error.message, true);
+      await dropLink();
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
+async function upload(file, andBoot = false) {
+  if (!file || !link || !adapter) return;
   let path;
   try {
     path = childPath(directory, file.name);
@@ -973,18 +848,22 @@ async function upload(file) {
     if (!ok) return;
   }
   return exclusive(async () => {
-    if (!link) return;
+    if (!link || !adapter) return;
     setBusy(true);
     try {
-      await fileOpen(path, FA_WRITE_NEW);
-      try {
-        await fileWrite(file);
-      } finally {
-        await fileClose();
+      await adapter.writeFile(path, file);
+      if (andBoot && adapter.supportsBoot) {
+        setStatus(`Booting ${file.name}…`);
+        await adapter.boot(path);
+        setStatus(`Uploaded and booted ${file.name}`);
+      } else {
+        setStatus(`Uploaded ${file.name}`);
       }
-      entries = await listDir(directory);
+      entries = await adapter.list(directory);
       paintRows();
-      setStatus(`Uploaded ${file.name}`);
+      if (adapter.kind === 'fxpak') {
+        try { paintFacts(await adapter.getFacts()); } catch { /* ignore */ }
+      }
     } catch (error) {
       setStatus(error.message, true);
       await dropLink();
@@ -1003,14 +882,11 @@ async function makeDir(name) {
     return;
   }
   return exclusive(async () => {
-    if (!link) return;
+    if (!link || !adapter) return;
     setBusy(true);
     try {
-      await txCmd(CMD.mkdir);
-      await txString(path);
-      const code = await opStatus();
-      if (code !== 0 && code !== 8) throw new Error(fsError(code));
-      entries = await listDir(directory);
+      const code = await adapter.mkdir(path);
+      entries = await adapter.list(directory);
       paintRows();
       $('folder-name').value = '';
       setStatus(code === 8 ? 'Folder already exists.' : `Created ${name.trim()}`);
@@ -1027,8 +903,13 @@ let pendingDelete = null;
 
 function removeEntry(entry) {
   const path = childPath(directory, entry.name);
-  if (isSystemPath(path)) {
-    setStatus('MEGA is the cart system folder. It cannot be deleted.', true);
+  if (adapter?.isProtectedPath(path)) {
+    setStatus(
+      adapter.kind === 'fxpak'
+        ? 'sd2snes is the cart system folder. It cannot be deleted.'
+        : 'MEGA is the cart system folder. It cannot be deleted.',
+      true,
+    );
     return;
   }
   pendingDelete = { path, name: entry.name };
@@ -1044,16 +925,16 @@ function removeEntry(entry) {
 async function commitDelete() {
   const pending = pendingDelete;
   pendingDelete = null;
-  if (!pending || isSystemPath(pending.path)) return;
+  if (!pending || adapter?.isProtectedPath(pending.path)) return;
   await exclusive(async () => {
-    if (!link) return;
+    if (!link || !adapter) return;
     setBusy(true);
     try {
-      if (isSystemPath(pending.path)) throw new Error('MEGA is the cart system folder. It cannot be deleted.');
-      await txCmd(CMD.del);
-      await txString(pending.path);
-      await check();
-      entries = await listDir(directory);
+      if (adapter.isProtectedPath(pending.path)) {
+        throw new Error('System folder cannot be deleted.');
+      }
+      await adapter.remove(pending.path);
+      entries = await adapter.list(directory);
       paintRows();
       setStatus(`Deleted ${pending.name}`);
     } catch (error) {
@@ -1078,18 +959,70 @@ confirmDlg.addEventListener('close', () => {
   commitDelete();
 });
 
+async function refreshFxpakInfo() {
+  return exclusive(async () => {
+    if (!link || !adapter?.supportsControl) return;
+    setBusy(true);
+    try {
+      paintFacts(await adapter.getFacts());
+      setStatus('FXPAK info refreshed.');
+    } catch (error) {
+      setStatus(error.message, true);
+      await dropLink();
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
+async function fxpakControl(action) {
+  return exclusive(async () => {
+    if (!link || !adapter?.supportsControl) return;
+    setBusy(true);
+    try {
+      if (action === 'menu') {
+        setStatus('Returning to FXPAK menu…');
+        await adapter.menu();
+      } else if (action === 'reset') {
+        setStatus('Resetting game…');
+        await adapter.reset();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      try {
+        paintFacts(await adapter.getFacts());
+      } catch {
+        /* tras Menu/Reset el enlace a veces tarda; no desconectar aún */
+      }
+      setStatus(action === 'menu' ? 'Menu OK' : 'Reset OK');
+    } catch (error) {
+      setStatus(error.message, true);
+      await dropLink();
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
 connectBtn.addEventListener('click', () => { connect(); });
 $('refresh').addEventListener('click', () => { openDir(directory); });
 $('upload').addEventListener('change', (event) => {
   const file = event.target.files?.[0];
   event.target.value = '';
-  if (file) upload(file);
+  if (file) upload(file, false);
+});
+bootUpload?.addEventListener('change', (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (file) upload(file, true);
 });
 $('mkdir').addEventListener('submit', (event) => {
   event.preventDefault();
   const name = $('folder-name').value;
   if (name.trim()) makeDir(name);
 });
+$('fx-menu').addEventListener('click', () => { fxpakControl('menu'); });
+$('fx-reset').addEventListener('click', () => { fxpakControl('reset'); });
+$('fx-info').addEventListener('click', () => { refreshFxpakInfo(); });
 $('theme-refresh').addEventListener('click', () => { refreshThemes(); });
 $('theme-restore').addEventListener('click', () => { restoreFactoryTheme(); });
 $('theme-apply').addEventListener('click', () => { applySelectedTheme(); });
@@ -1099,6 +1032,8 @@ $('theme-files').addEventListener('change', (event) => {
   if (files?.length) uploadThemeFiles(files);
 });
 
+applyBrand('mega');
+showFactsPanel('mega');
 paintThemeList();
 
 if (!('serial' in navigator)) {
