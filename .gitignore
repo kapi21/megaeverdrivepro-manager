@@ -12,3 +12,5 @@ gestor/.hallmark/
 *.psd
 .DS_Store
 Thumbs.db
+
+*.zip
